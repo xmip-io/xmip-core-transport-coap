@@ -3,7 +3,7 @@ name = "xmip-core-transport-coap"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-transport-coap"
+repository = "https://github.com/xmip-io/xmip-core-transport-coap"
 description = "CoAP transport: one request is one Stream, the resource path beside it; confirmable requests acknowledged and retransmitted per RFC 7252, over UDP. A xmip-core-transport technology."
 publish.workspace = true
 
