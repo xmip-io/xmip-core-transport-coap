@@ -310,6 +310,10 @@ impl Transport for CoapTransport {
         transport::Waiting::Waits("a read of the socket waits for a request")
     }
 
+    fn listens_over(&self) -> transport::Carrier {
+        transport::Carrier::Udp
+    }
+
     /// One request, from the socket its open bound and kept. A
     /// confirmable one is answered after the cycle — 2.04 Changed on
     /// accepted, 5.03 Service Unavailable on refused; a non-confirmable one
@@ -388,6 +392,11 @@ mod tests {
             CoapTransport::open("0.0.0.0:5683", Applies::Receive, &given).expect("receive");
         assert_eq!(receiving.receive_timeout, Some(Duration::from_secs(3)));
         assert_eq!(receiving.code, message::POST);
+        assert_eq!(
+            receiving.listens_over(),
+            transport::Carrier::Udp,
+            "CoAP over UDP"
+        );
         let given = [("method".to_string(), Given::Text("PATCH".to_string()))];
         let Err(refused) = CoapTransport::open("0.0.0.0:0", Applies::Send, &given) else {
             panic!("PATCH is not a choice");
