@@ -7,8 +7,9 @@
 //! status classes, in a four-byte header over UDP on port 5683. A Receive
 //! Location binds and takes what constrained devices POST or PUT to it,
 //! answering each confirmable request after the whole receive cycle — 2.04
-//! Changed on accepted, 5.03 Service Unavailable on refused (`receiving.rs`)
-//! — and a non-confirmable one not at all, at-most-once; a
+//! Changed on accepted, a 4.xx on refused, 5.03 Service Unavailable on
+//! failed (`receiving.rs`) — and a non-confirmable one not at all,
+//! at-most-once; a
 //! Send Location POSTs a Stream to a resource and waits for the
 //! acknowledgement, retransmitting the way RFC 7252 section 4.2 says.
 //!
@@ -316,8 +317,8 @@ impl Transport for CoapTransport {
 
     /// One request, from the socket its open bound and kept. A
     /// confirmable one is answered after the cycle — 2.04 Changed on
-    /// accepted, 5.03 Service Unavailable on refused; a non-confirmable one
-    /// is at-most-once ([`receiving::AT_MOST_ONCE`]).
+    /// accepted, a 4.xx on refused, 5.03 Service Unavailable on failed; a
+    /// non-confirmable one is at-most-once ([`receiving::AT_MOST_ONCE`]).
     fn receive_up_to(&self, _most: usize) -> Result<Vec<Arrived>> {
         let socket = self.receiving.listener()?;
         Ok(vec![self.arrival(socket)?])
