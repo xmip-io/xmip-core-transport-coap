@@ -375,22 +375,22 @@ impl Configured for CoapTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xcore::settings::{Applies, Given};
+    use xcore::settings::{Applies, Given, given};
 
     #[test]
     fn coap_declares_its_settings_and_reads_through_them() {
-        assert_eq!(CoapTransport::SETTINGS.problems(), Vec::<String>::new());
-        let given = [
-            ("method".to_string(), Given::Text("PUT".to_string())),
+        CoapTransport::SETTINGS.assert_sound();
+        let settings = [
+            given("method", "PUT"),
             ("confirmable".to_string(), Given::Boolean(false)),
         ];
-        let sending = CoapTransport::open("0.0.0.0:0", Applies::Send, &given).expect("send");
+        let sending = CoapTransport::open("0.0.0.0:0", Applies::Send, &settings).expect("send");
         assert_eq!(sending.code, message::PUT);
         assert!(!sending.confirmable);
         assert_eq!(sending.ack_timeout, ACK_TIMEOUT);
-        let given = [("timeout".to_string(), Given::Text("3s".to_string()))];
+        let settings = [given("timeout", "3s")];
         let receiving =
-            CoapTransport::open("0.0.0.0:5683", Applies::Receive, &given).expect("receive");
+            CoapTransport::open("0.0.0.0:5683", Applies::Receive, &settings).expect("receive");
         assert_eq!(receiving.receive_timeout, Some(Duration::from_secs(3)));
         assert_eq!(receiving.code, message::POST);
         assert_eq!(
@@ -398,8 +398,8 @@ mod tests {
             transport::Carrier::Udp,
             "CoAP over UDP"
         );
-        let given = [("method".to_string(), Given::Text("PATCH".to_string()))];
-        let Err(refused) = CoapTransport::open("0.0.0.0:0", Applies::Send, &given) else {
+        let settings = [given("method", "PATCH")];
+        let Err(refused) = CoapTransport::open("0.0.0.0:0", Applies::Send, &settings) else {
             panic!("PATCH is not a choice");
         };
         assert!(
