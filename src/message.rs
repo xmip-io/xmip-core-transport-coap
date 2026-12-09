@@ -2,7 +2,7 @@
 //! their delta encoding, the payload marker, and the payload.
 
 use net::ceiling;
-use transport::error::{Result, protocol_error};
+use transport::error::{Result, fitting, protocol_error};
 
 /// The largest datagram a CoAP endpoint must take, RFC 7252 section 4.6.
 pub const MAX_DATAGRAM: usize = 1152;
@@ -150,12 +150,7 @@ pub fn encode(message: &Message) -> Result<Vec<u8>> {
         let delta = number.abs_diff(last);
         last = *number;
         let (delta_nibble, delta_extra) = extend(delta);
-        #[expect(
-            clippy::map_err_ignore,
-            reason = "a TryFromIntError says only that the number did not fit, which the error says"
-        )]
-        let length = u16::try_from(value.len())
-            .map_err(|_| protocol_error("an option value over what CoAP can frame"))?;
+        let length = fitting(value.len(), "an option value over what CoAP can frame")?;
         let (length_nibble, length_extra) = extend(length);
         out.push((delta_nibble << 4) | length_nibble);
         out.extend_from_slice(&delta_extra);
