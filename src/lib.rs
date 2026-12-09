@@ -1,4 +1,13 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "reads CoAP a Party sent: a length or offset that does not fit is refused, never \
+                  a panic; the tests index bytes they wrote themselves"
+    )
+)]
 
 //! Streams that arrive as CoAP requests. One request is one Stream, the
 //! resource path kept beside it.
@@ -139,16 +148,13 @@ impl CoapTransport {
     ///
     /// # Errors
     /// Where nothing arrived in time, or what arrived is not CoAP.
-    pub fn receive_one(&self, socket: &UdpSocket) -> Result<Request> {
-        let mut buffer = vec![0u8; MAX_DATAGRAM];
+    pub fn receive_one(socket: &UdpSocket) -> Result<Request> {
+        let mut buffer = [0u8; MAX_DATAGRAM];
         loop {
-            let (read, peer) = socket
-                .recv_from(&mut buffer)
-                .map_err(|e| classify("receiving a datagram", &e))?;
-            let message = message::decode(&buffer[..read])?;
+            let (datagram, peer) = socket::receive_datagram(socket, &mut buffer)?;
+            let message = message::decode(datagram)?;
             if message.is_request() {
                 return Ok(Request {
-                    peer: peer.to_string(),
                     address: peer,
                     message,
                 });
@@ -171,16 +177,10 @@ impl CoapTransport {
     ///
     /// # Errors
     /// Where the answer could not be sent or does not fit a datagram.
-    pub fn respond(
-        &self,
-        socket: &UdpSocket,
-        request: &Request,
-        code: u8,
-        payload: &[u8],
-    ) -> Result<()> {
+    pub fn respond(socket: &UdpSocket, request: &Request, code: u8, payload: &[u8]) -> Result<()> {
         let response = request.message.response(code, payload);
         socket
-            .send_to(&message::encode(&response)?, &request.peer)
+            .send_to(&message::encode(&response)?, request.address)
             .map_err(|e| classify("sending the response", &e))?;
         Ok(())
     }
@@ -222,7 +222,7 @@ impl CoapTransport {
     /// not come, up to [`MAX_RETRANSMIT`] times.
     fn retransmitted(&self, socket: &UdpSocket, request: &[u8], id: u16) -> Result<Message> {
         let mut timeout = self.ack_timeout;
-        let mut buffer = vec![0u8; MAX_DATAGRAM];
+        let mut buffer = [0u8; MAX_DATAGRAM];
         for attempt in 0..=MAX_RETRANSMIT {
             socket
                 .send(request)
@@ -235,21 +235,30 @@ impl CoapTransport {
                 .map_err(|e| classify("setting the acknowledgement timeout", &e))?;
             match socket.recv(&mut buffer) {
                 Ok(read) => {
+                    #[expect(
+                        clippy::indexing_slicing,
+                        reason = "recv reads at most the buffer's length"
+                    )]
                     let response = message::decode(&buffer[..read])?;
                     if response.id != id {
                         continue;
                     }
-                    // 4.xx refuses the request; 5.xx is the server's, and
-                    // the same request may go through when sent again.
+                    // 4.xx, class 4 in the top three bits, refuses the
+                    // request; 5.xx and over are the server's, and the same
+                    // request may go through when sent again.
                     let said = || format!("the peer answered {}", response.code_text());
-                    match response.code >> 5 {
-                        4 => return Err(protocol_error(said())),
-                        5.. => return Err(TransportError::retryable(said())),
+                    match response.code {
+                        0x80..=0x9f => return Err(protocol_error(said())),
+                        0xa0.. => return Err(TransportError::retryable(said())),
                         _ => {}
                     }
                     return Ok(response);
                 }
-                Err(error) if attempt < MAX_RETRANSMIT && is_timeout(&error) => timeout *= 2,
+                // The wait doubles each time, and stays at the longest a
+                // Duration holds where a configured wait's double would not fit.
+                Err(error) if attempt < MAX_RETRANSMIT && is_timeout(&error) => {
+                    timeout = timeout.saturating_mul(2);
+                }
                 Err(error) => return Err(classify("awaiting the acknowledgement", &error)),
             }
         }
@@ -271,8 +280,8 @@ fn is_timeout(error: &std::io::Error) -> bool {
 #[cfg(feature = "default")]
 #[derive(Clone, Debug)]
 pub struct Request {
-    pub peer: String,
-    /// The socket the request came from, as the gates read it.
+    /// The socket the request came from, as the gates read it and the
+    /// origin names it.
     pub address: SocketAddr,
     pub message: Message,
 }
@@ -284,7 +293,7 @@ impl Request {
     pub fn origin(&self) -> String {
         format!(
             "coap://{}/{}?code={}&id={}",
-            self.peer,
+            self.address,
             self.message.uri_path(),
             self.message.code_text(),
             self.message.id
@@ -442,12 +451,10 @@ mod tests {
                 .acknowledged_within(Duration::from_millis(500))
                 .exchange(&format!("coap://{address}/sensors/1"), b"21.5")
         });
-        let request = far_end.receive_one(&socket).expect("receiving");
+        let request = CoapTransport::receive_one(&socket).expect("receiving");
         assert_eq!(request.message.payload, b"21.5");
         assert_eq!(request.message.uri_path(), "sensors/1");
-        far_end
-            .respond(&socket, &request, message::CREATED, b"ok")
-            .expect("responding");
+        CoapTransport::respond(&socket, &request, message::CREATED, b"ok").expect("responding");
         let response = sender.join().expect("thread").expect("exchange");
         assert_eq!(response.code_text(), "2.01");
         assert_eq!(response.payload, b"ok");
@@ -539,7 +546,12 @@ mod tests {
         });
         let mut ids = Vec::new();
         for _ in 0..=MAX_RETRANSMIT {
-            ids.push(far_end.receive_one(&socket).expect("attempt").message.id);
+            ids.push(
+                CoapTransport::receive_one(&socket)
+                    .expect("attempt")
+                    .message
+                    .id,
+            );
         }
         assert!(ids.iter().all(|id| *id == ids[0]), "the same message id");
         let error = sender.join().expect("thread").expect_err("unacknowledged");
@@ -553,10 +565,8 @@ mod tests {
         let sender = std::thread::spawn(move || {
             CoapTransport::new("127.0.0.1:0").exchange(&format!("coap://{address}/x"), b"bad")
         });
-        let request = far_end.receive_one(&socket).expect("receiving");
-        far_end
-            .respond(&socket, &request, message::BAD_REQUEST, &[])
-            .expect("responding");
+        let request = CoapTransport::receive_one(&socket).expect("receiving");
+        CoapTransport::respond(&socket, &request, message::BAD_REQUEST, &[]).expect("responding");
         let error = sender.join().expect("thread").expect_err("4.00");
         assert!(!error.retryable);
         assert!(error.message.contains("4.00"));
@@ -564,6 +574,7 @@ mod tests {
             .send("coap://127.0.0.1:1/x", &[0; MAX_PAYLOAD + 1])
             .expect_err("too big");
         assert!(!too_big.retryable);
+        // A claim is a trait object without Debug, so its absence is asked.
         assert!(far_end.claims().is_none());
     }
 
@@ -585,7 +596,7 @@ mod tests {
             .non_confirmable()
             .send(&format!("coap://{address}/fire"), b"forget")
             .expect("sending");
-        let request = far_end.receive_one(&socket).expect("receiving");
+        let request = CoapTransport::receive_one(&socket).expect("receiving");
         assert_eq!(request.message.kind, Kind::NonConfirmable);
         assert_eq!(request.message.payload, b"forget");
     }
