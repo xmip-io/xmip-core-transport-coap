@@ -1,6 +1,7 @@
 //! RFC 7252 section 3: the four-byte header, the token, the options with
 //! their delta encoding, the payload marker, and the payload.
 
+use net::ceiling;
 use transport::error::{Result, protocol_error};
 
 /// The largest datagram a CoAP endpoint must take, RFC 7252 section 4.6.
@@ -121,19 +122,17 @@ impl Message {
 /// # Errors
 /// A token over eight bytes, or a message over [`MAX_DATAGRAM`].
 pub fn encode(message: &Message) -> Result<Vec<u8>> {
-    if message.token.len() > 8 {
-        return Err(protocol_error("a token over eight bytes"));
-    }
+    let token_length = u8::try_from(message.token.len())
+        .ok()
+        .filter(|length| *length <= 8)
+        .ok_or_else(|| protocol_error("a token over eight bytes"))?;
     let kind = match message.kind {
         Kind::Confirmable => 0,
         Kind::NonConfirmable => 1,
         Kind::Acknowledgement => 2,
         Kind::Reset => 3,
     };
-    let mut out = vec![
-        0x40 | (kind << 4) | u8::try_from(message.token.len()).unwrap_or(0),
-        message.code,
-    ];
+    let mut out = vec![0x40 | (kind << 4) | token_length, message.code];
     out.extend_from_slice(&message.id.to_be_bytes());
     out.extend_from_slice(&message.token);
     let mut options: Vec<&(u16, Vec<u8>)> = message.options.iter().collect();
@@ -155,20 +154,19 @@ pub fn encode(message: &Message) -> Result<Vec<u8>> {
         out.push(0xff);
         out.extend_from_slice(&message.payload);
     }
-    if out.len() > MAX_DATAGRAM {
-        return Err(protocol_error(
-            "a message over what a CoAP datagram carries",
-        ));
-    }
+    ceiling::within(out.len(), MAX_DATAGRAM, "one CoAP datagram carries")?;
     Ok(out)
 }
 
 /// The nibble and the extension bytes for one delta or length.
 fn extend(value: u16) -> (u8, Vec<u8>) {
-    match value {
-        0..=12 => (u8::try_from(value).unwrap_or(0), Vec::new()),
-        13..=268 => (13, vec![u8::try_from(value - 13).unwrap_or(0)]),
-        _ => (14, (value - 269).to_be_bytes().to_vec()),
+    if let Ok(nibble @ 0..=12) = u8::try_from(value) {
+        return (nibble, Vec::new());
+    }
+    // Thirteen and over from here: one extension byte, else two.
+    match u8::try_from(value - 13) {
+        Ok(byte) => (13, vec![byte]),
+        Err(_) => (14, (value - 269).to_be_bytes().to_vec()),
     }
 }
 

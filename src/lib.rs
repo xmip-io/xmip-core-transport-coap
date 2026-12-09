@@ -52,7 +52,7 @@ use declaration::ACK_TIMEOUT;
 #[cfg(feature = "default")]
 pub use message::{Kind, MAX_DATAGRAM, MAX_PAYLOAD, Message};
 #[cfg(feature = "default")]
-use net::Target;
+use net::{Target, ceiling};
 #[cfg(feature = "default")]
 use receiving::Answered;
 #[cfg(feature = "default")]
@@ -67,6 +67,7 @@ use xcore::settings::{Read, Settings};
 const MAX_RETRANSMIT: u32 = 4;
 
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct CoapTransport {
     bind: String,
     code: u8,
@@ -191,11 +192,11 @@ impl CoapTransport {
     /// A payload over [`MAX_PAYLOAD`], a target that is not `coap://`, a peer
     /// that never acknowledged, or a response with an error class.
     pub fn exchange(&self, target: &str, payload: &[u8]) -> Result<Message> {
-        if payload.len() > MAX_PAYLOAD {
-            return Err(protocol_error(
-                "a payload over what one CoAP message carries; block-wise transfer is not here",
-            ));
-        }
+        ceiling::within(
+            payload.len(),
+            MAX_PAYLOAD,
+            "one CoAP message carries without block-wise transfer",
+        )?;
         let named = Target::under(Self::SCHEMES, target)
             .ok_or_else(|| protocol_error(format!("{target:?} is not coap://host/path")))?;
         let (address, path) = (named.authority(), named.path());

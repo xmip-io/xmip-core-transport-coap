@@ -38,7 +38,7 @@ pub const AT_MOST_ONCE: &str = "a non-confirmable CoAP request expects no answer
 const REMEMBERED: usize = 64;
 
 /// The answers last sent, by peer and message id.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Answered(Mutex<VecDeque<(String, u16, Vec<u8>)>>);
 
 impl Answered {
@@ -77,7 +77,7 @@ impl CoapTransport {
     /// Where nothing arrived in time, what arrived is not CoAP, or the
     /// socket could not be shared with the answer.
     pub(crate) fn arrival(&self, socket: &UdpSocket) -> Result<Arrived> {
-        let request = loop {
+        let mut request = loop {
             let request = self.receive_one(socket)?;
             if !self.answered.repeated(socket, &request)? {
                 break request;
@@ -85,12 +85,14 @@ impl CoapTransport {
         };
         let origin = request.origin();
         let peer = request.address;
-        let payload = request.message.payload.clone();
+        // The answer carries none of it, and the request kept beside the
+        // answer is named by its peer and id alone.
+        let payload = std::mem::take(&mut request.message.payload);
         if request.message.kind != Kind::Confirmable {
             let acknowledgement = Acknowledgement::at_most_once(AT_MOST_ONCE);
             return Ok(Arrived::whole(origin, payload, acknowledgement).from_peer(peer));
         }
-        let answering = Datagram::to(socket, request.peer.clone())?;
+        let answering = Datagram::to(socket, peer)?;
         let answered = Arc::clone(&self.answered);
         let acknowledgement = Acknowledgement::deferred(move |verdict| {
             let code = match verdict {
