@@ -453,10 +453,10 @@ mod tests {
         });
         let request = CoapTransport::receive_one(&socket).expect("receiving");
         assert_eq!(request.message.payload, b"21.5");
-        assert_eq!(request.message.uri_path(), "sensors/1");
+        assert_eq!(request.message.uri_path().to_string(), "sensors/1");
         CoapTransport::respond(&socket, &request, message::CREATED, b"ok").expect("responding");
         let response = sender.join().expect("thread").expect("exchange");
-        assert_eq!(response.code_text(), "2.01");
+        assert_eq!(response.code_text().to_string(), "2.01");
         assert_eq!(response.payload, b"ok");
         assert!(request.origin().contains("/sensors/1?code=0.02&id="));
     }
@@ -526,7 +526,10 @@ mod tests {
         for _ in 0..2 {
             let read = device.recv(&mut answers).expect("answered");
             let answer = message::decode(&answers[..read]).expect("CoAP");
-            assert_eq!((answer.id, answer.code_text()), (9, "2.04".to_string()));
+            assert_eq!(
+                (answer.id, answer.code_text().to_string()),
+                (9, "2.04".to_string())
+            );
         }
         assert!(
             !next[0].defers(),

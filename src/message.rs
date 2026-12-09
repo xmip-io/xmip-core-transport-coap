@@ -1,6 +1,8 @@
 //! RFC 7252 section 3: the four-byte header, the token, the options with
 //! their delta encoding, the payload marker, and the payload.
 
+use std::fmt;
+
 use net::ceiling;
 use transport::error::{Result, fitting, protocol_error};
 
@@ -92,33 +94,49 @@ impl Message {
         }
     }
 
-    /// The Uri-Path options joined: `sensors/1`, written into one string.
+    /// The Uri-Path options joined: `sensors/1`, written where it is shown
+    /// rather than into a string of its own.
     #[must_use]
-    pub fn uri_path(&self) -> String {
-        let mut path = String::new();
-        let segments = self
-            .options
-            .iter()
-            .filter(|(number, _)| *number == URI_PATH);
-        for (index, (_, value)) in segments.enumerate() {
-            if index > 0 {
-                path.push('/');
-            }
-            path.push_str(&String::from_utf8_lossy(value));
-        }
-        path
+    pub const fn uri_path(&self) -> impl fmt::Display {
+        UriPath(self.options.as_slice())
     }
 
-    /// The code as it is written: `2.04`.
+    /// The code as it is written: `2.04`, written where it is shown.
     #[must_use]
-    pub fn code_text(&self) -> String {
-        format!("{}.{:02}", self.code >> 5, self.code & 0x1f)
+    pub const fn code_text(&self) -> impl fmt::Display {
+        CodeText(self.code)
     }
 
     /// Whether the code is a request, class 0.
     #[must_use]
     pub const fn is_request(&self) -> bool {
         self.code >> 5 == 0 && self.code != 0
+    }
+}
+
+/// [`Message::uri_path`]: the options, their Uri-Path segments written
+/// into the text that shows them.
+struct UriPath<'a>(&'a [(u16, Vec<u8>)]);
+
+impl fmt::Display for UriPath<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let segments = self.0.iter().filter(|(number, _)| *number == URI_PATH);
+        for (index, (_, value)) in segments.enumerate() {
+            if index > 0 {
+                f.write_str("/")?;
+            }
+            f.write_str(&String::from_utf8_lossy(value))?;
+        }
+        Ok(())
+    }
+}
+
+/// [`Message::code_text`]: the code, written as its class and detail.
+struct CodeText(u8);
+
+impl fmt::Display for CodeText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{:02}", self.0 >> 5, self.0 & 0x1f)
     }
 }
 
@@ -272,7 +290,7 @@ mod tests {
         let bytes = encode(&request).expect("encode");
         assert_eq!(&bytes[..4], &[0x42, POST, 0x12, 0x34]);
         let back = decode(&bytes).expect("decode");
-        assert_eq!(back.uri_path(), "sensors/1");
+        assert_eq!(back.uri_path().to_string(), "sensors/1");
         assert_eq!(back.payload, b"21.5");
         assert_eq!(back.token, [0x12, 0x34]);
         assert_eq!(back.options.len(), 5);
@@ -281,7 +299,7 @@ mod tests {
         assert!(back.is_request());
         let response = back.response(CHANGED, b"");
         assert_eq!(response.kind, Kind::Acknowledgement);
-        assert_eq!(response.code_text(), "2.04");
+        assert_eq!(response.code_text().to_string(), "2.04");
         assert!(!response.is_request());
         let bytes = encode(&response).expect("encode");
         assert_eq!(decode(&bytes).expect("decode"), response);
