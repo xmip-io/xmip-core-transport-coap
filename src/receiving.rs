@@ -16,7 +16,7 @@
 //! there ([`AT_MOST_ONCE`]).
 
 use std::collections::VecDeque;
-use std::net::UdpSocket;
+use std::net::{SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex};
 use xcore::lock::Locked;
 
@@ -38,8 +38,8 @@ pub const AT_MOST_ONCE: &str = "a non-confirmable CoAP request expects no answer
 const REMEMBERED: usize = 64;
 
 /// The answers last sent, by peer and message id.
-#[derive(Default)]
-pub struct Answered(Mutex<VecDeque<(String, u16, Vec<u8>)>>);
+#[derive(Debug, Default)]
+pub struct Answered(Mutex<VecDeque<(SocketAddr, u16, Vec<u8>)>>);
 
 impl Answered {
     /// Answer `request` again where it was answered already, and say so.
@@ -47,15 +47,19 @@ impl Answered {
     /// # Errors
     /// Where the answer could not be sent.
     fn repeated(&self, socket: &UdpSocket, request: &Request) -> Result<bool> {
-        let answered = self.0.locked();
-        let Some((_, _, answer)) = answered
+        // The answer leaves the lock before it is sent: no send waits under
+        // it. A retransmission is rare, so its copy is too.
+        let answer = self
+            .0
+            .locked()
             .iter()
-            .find(|(peer, id, _)| *peer == request.peer && *id == request.message.id)
-        else {
+            .find(|(peer, id, _)| *peer == request.address && *id == request.message.id)
+            .map(|(_, _, answer)| answer.clone());
+        let Some(answer) = answer else {
             return Ok(false);
         };
         socket
-            .send_to(answer, &request.peer)
+            .send_to(&answer, request.address)
             .map_err(|e| classify("answering a retransmission", &e))?;
         Ok(true)
     }
@@ -65,7 +69,7 @@ impl Answered {
         if answered.len() == REMEMBERED {
             answered.pop_front();
         }
-        answered.push_back((request.peer.clone(), request.message.id, answer));
+        answered.push_back((request.address, request.message.id, answer));
     }
 }
 
@@ -77,20 +81,22 @@ impl CoapTransport {
     /// Where nothing arrived in time, what arrived is not CoAP, or the
     /// socket could not be shared with the answer.
     pub(crate) fn arrival(&self, socket: &UdpSocket) -> Result<Arrived> {
-        let request = loop {
-            let request = self.receive_one(socket)?;
+        let mut request = loop {
+            let request = Self::receive_one(socket)?;
             if !self.answered.repeated(socket, &request)? {
                 break request;
             }
         };
         let origin = request.origin();
         let peer = request.address;
-        let payload = request.message.payload.clone();
+        // The answer carries none of it, and the request kept beside the
+        // answer is named by its peer and id alone.
+        let payload = std::mem::take(&mut request.message.payload);
         if request.message.kind != Kind::Confirmable {
             let acknowledgement = Acknowledgement::at_most_once(AT_MOST_ONCE);
-            return Ok(Arrived::whole(origin, payload, acknowledgement).from_peer(peer));
+            return Ok(Arrived::whole(origin, payload, acknowledgement).observing_peer(peer));
         }
-        let answering = Datagram::to(socket, request.peer.clone())?;
+        let answering = Datagram::to(socket, peer)?;
         let answered = Arc::clone(&self.answered);
         let acknowledgement = Acknowledgement::deferred(move |verdict| {
             let code = match verdict {
@@ -105,6 +111,6 @@ impl CoapTransport {
             answered.remember(&request, answer);
             Ok(())
         });
-        Ok(Arrived::whole(origin, payload, acknowledgement).from_peer(peer))
+        Ok(Arrived::whole(origin, payload, acknowledgement).observing_peer(peer))
     }
 }

@@ -51,18 +51,18 @@ impl Reading for CoapTransport {
     /// taken once, until one shorter than [`MAX_PAYLOAD`] closes the Stream.
     fn take_one(self, socket: &UdpSocket) -> Result<Taken> {
         let mut bytes = Vec::new();
-        let mut last_seen: Option<(String, u16)> = None;
+        let mut last_seen = None;
         loop {
-            let request = self.receive_one(socket)?;
-            self.respond(socket, &request, message::CHANGED, &[])?;
-            let seen = (request.peer.clone(), request.message.id);
-            if last_seen.as_ref() == Some(&seen) {
+            let request = Self::receive_one(socket)?;
+            Self::respond(socket, &request, message::CHANGED, &[])?;
+            let seen = Some((request.address, request.message.id));
+            if last_seen == seen {
                 continue;
             }
-            last_seen = Some(seen);
+            last_seen = seen;
             bytes.extend_from_slice(&request.message.payload);
             if request.message.payload.len() < MAX_PAYLOAD {
-                return Ok(Taken::new(request.origin(), bytes).from_peer(request.address));
+                return Ok(Taken::new(request.origin(), bytes).observing_peer(request.address));
             }
         }
     }
@@ -97,6 +97,7 @@ impl Loopback for CoapTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
     use transport::payload::edge_payloads;
 
     #[test]
@@ -116,9 +117,9 @@ mod tests {
     #[test]
     fn the_loopback_returns_the_edge_payloads_whole() {
         let server = CoapTransport::loopback();
-        assert!(server.ceiling().is_none());
+        assert_matches!(server.ceiling(), None);
         for (name, bytes) in edge_payloads() {
-            assert!(server.refuses(&bytes).is_none(), "{name}");
+            assert_matches!(server.refuses(&bytes), None, "{name}");
             assert_eq!(server.round(&bytes).expect(name).bytes, bytes, "{name}");
         }
     }
