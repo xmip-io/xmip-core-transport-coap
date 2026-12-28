@@ -338,6 +338,10 @@ impl Transport for CoapTransport {
         transport::Sending::Gathered("one CoAP request carries the whole body in one datagram")
     }
 
+    fn taking(&self) -> transport::Taking {
+        transport::Taking::Whole("one CoAP request carries the whole body in one datagram")
+    }
+
     fn send_from(&self, target: &str, outgoing: transport::Outgoing<'_>) -> Result<()> {
         let bytes: &[u8] = &outgoing.gather()?;
         self.exchange(target, bytes).map(|_| ())
